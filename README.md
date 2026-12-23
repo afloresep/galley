@@ -36,6 +36,12 @@ Before you travel, start Galley once while online so it knows your models, and o
 
 Comments, rules and history live in `.galley` inside the paper's folder. Copy the whole folder to move them to another computer. Copies do not sync with each other.
 
+## With a collaborator
+
+They do not need Galley. In **Share**, choose **Review copy to send** and send them the HTML file. They open it in a browser, select text, write comments and press **Save comments**, which gives them a small file to send back. Import it from the same menu, or drop it on the page. Their comments appear in the sidebar with their name, each on its passage, also if you have edited the paper since. No model sees them until you ask one.
+
+The review copy holds the whole paper, its figures and its LaTeX source, without the `%` comments in the source and without your own comments.
+
 ## Editing
 
 Clicking and selecting never show LaTeX. To change a formula, citation or command, select it and press **Edit LaTeX**. `Esc` or clicking elsewhere hides it again. Galley writes `%`, `&`, `#` and `_` as LaTeX needs them when you type them in the text.

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { strToU8, zipSync } from 'fflate'
-import { openProject, outline } from '../server/project.ts'
+import { openProject, outline, readSource, writeSource } from '../server/project.ts'
+import { flatten, readComments } from '../server/review.ts'
 import { place, placeAll, wordDiff } from '../shared/edits.ts'
 import { guard, readMacros, render, scan, startOf } from '../shared/latex.ts'
 
@@ -73,4 +74,20 @@ test('a zip opens as a paper, numbered across its files, and opening it again ke
   assert.deepEqual(scan(files['p/two.tex'], { ...ctx, start: startOf(heads, 'two.tex') }).heads.map(h => h.number), ['A', 'A.1'])
   writeFileSync(join(p.dir, 'one.tex'), 'mine')
   assert.equal(readFileSync(join((await openProject(zip)).dir, 'one.tex'), 'utf8'), 'mine')
+})
+
+test('comments from a review copy land on their words, without showing private LaTeX comments', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'galley-'))
+  writeFileSync(join(dir, 'main.tex'), '\\documentclass{a}\n\\begin{document}\n\\input{one}\nLast words.\n\\end{document}\n')
+  writeFileSync(join(dir, 'one.tex'), 'First 10\\% here. % secret note\nSecond sentence.\n')
+  const p = await openProject(dir), { text, parts } = flatten(p)
+  assert.ok(!text.includes('secret') && text.indexOf('Second') < text.indexOf('Last'))
+  const quote = 'here. %            \nSecond', at = text.indexOf(quote), part = parts.findLast(x => x.at <= at)!
+  assert.ok(at > 0 && part.file === 'one.tex')
+  const note = (id: string, q: string) => ({ id, file: 'one.tex', from: at - part.at + part.from, to: 0, quote: q, text: 'why?', at: 1 })
+  writeSource(p, 'one.tex', 'New start. ' + readSource(p, 'one.tex').text)
+  const r = readComments(p, { galley: 'comments', by: 'Ana', comments: [note('aaaaaaaa', quote), note('bbbbbbbb', 'gone')] }, new Map())
+  assert.equal(r.threads[0].quote, 'here. % secret note\nSecond')
+  assert.deepEqual([r.lost, r.threads[0].rounds[0].by, r.threads[0].rounds[0].replies.length], [1, 'Ana', 0])
+  assert.equal(readComments(p, { galley: 'comments', by: 'Ana', comments: [note('aaaaaaaa', quote)] }, new Map([['aaaaaaaa', r.threads[0]]])).old, 1)
 })

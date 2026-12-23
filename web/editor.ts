@@ -1,6 +1,6 @@
 import { defaultKeymap, deleteCharBackward, deleteCharForward, history, historyKeymap, isolateHistory } from '@codemirror/commands'
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
-import { Annotation, Compartment, EditorSelection, EditorState, StateEffect, StateField, Transaction, type Extension, type Range } from '@codemirror/state'
+import { Annotation, Compartment, EditorSelection, EditorState, StateEffect, StateField, Transaction, Facet, type Extension, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, drawSelection, keymap, type DecorationSet } from '@codemirror/view'
 import { placeAll, wordDiff, type Placed } from '../shared/edits.ts'
 import { guard, render, scan, type Piece } from '../shared/latex.ts'
@@ -32,9 +32,10 @@ class Html extends WidgetType {
       const [from, to] = this.range, bar = document.createElement('div')
       bar.className = 'cardbar'
       const add = (text: string, go: () => void) => { const b = document.createElement('button'); b.textContent = text; b.onmousedown = e => { e.preventDefault(); e.stopPropagation(); go() }; bar.append(b) }
-      if (!view.state.readOnly) {
+      const review = view.state.facet(reviewing)
+      if (!view.state.readOnly || review) {
         if (!/fold/.test(this.cls)) add('Comment', () => { view.dispatch({ effects: comment.of({ from, to }) }) })
-        add('Edit LaTeX', () => { const at = view.posAtDOM(el); openSource(view, at, Math.min(at + 1, view.state.doc.length)) })
+        if (!review) add('Edit LaTeX', () => { const at = view.posAtDOM(el); openSource(view, at, Math.min(at + 1, view.state.doc.length)) })
       }
       el.append(bar)
       for (const img of el.querySelectorAll('img')) img.onload = () => view.requestMeasure()
@@ -43,6 +44,8 @@ class Html extends WidgetType {
   }
   ignoreEvent(e: Event) { return this.block && (e.target as HTMLElement).tagName === 'BUTTON' }
 }
+/** A review copy: the text is fixed, but every part of it can be commented on. */
+const reviewing = Facet.define<boolean, boolean>({ combine: v => v.includes(true) })
 export const comment = StateEffect.define<{ from: number; to: number }>()
 
 type Scanned = { pieces: Piece[] }
@@ -175,7 +178,8 @@ export class Manuscript {
   view: EditorView
   private lock = new Compartment()
 
-  constructor(parent: HTMLElement, text: string, look: Look, events: Events, readOnly: boolean) {
+  constructor(parent: HTMLElement, text: string, look: Look, events: Events, mode: 'edit' | 'read' | 'review') {
+    const readOnly = mode !== 'edit'
     const report = () => {
       const r = this.view.state.selection.main
       if (r.empty) return events.select(null)
@@ -184,6 +188,7 @@ export class Manuscript {
     }
     const extensions: Extension[] = [
       looks.init(() => look), scanned, opened, decorations, guarded, whole, history(), search({ top: true }), drawSelection(), EditorView.lineWrapping,
+      reviewing.of(mode === 'review'),
       this.lock.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
       keymap.of([{ key: 'Escape', run: closeSource }, { key: 'Backspace', run: erase(-1) }, { key: 'Delete', run: erase(1) }, { key: 'Enter', run: enter }, { key: 'Shift-Enter', run: v => { v.dispatch(v.state.replaceSelection('\n')); return true } }, ...searchKeymap, ...historyKeymap, ...defaultKeymap]),
       EditorView.contentAttributes.of({ 'aria-label': 'Manuscript', spellcheck: 'false' }),

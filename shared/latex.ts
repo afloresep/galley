@@ -124,7 +124,7 @@ function floatCard(name: string, src: string, from: number, ctx: Context): Pick<
   const cap = argOf(src, 'caption', from)
   const label = /\\label\{([^}]*)\}/.exec(src)?.[1]
   const word = kind.startsWith('fig') || kind === 'wrapfigure' ? 'Figure' : /tab/.test(kind) ? 'Table' : kind.startsWith('alg') ? 'Algorithm' : ''
-  const figs = [...src.matchAll(/\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/g)].map(m => `<img src="api/figure?path=${encodeURIComponent(m[1])}" alt="" loading="lazy">`)
+  const figs = [...src.matchAll(/\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/g)].map(m => `<img src="${ctx.figures ? ctx.figures[m[1]] ?? '' : `api/figure?path=${encodeURIComponent(m[1])}`}" alt="" loading="lazy">`)
   const body = figs.length ? `<div class="figs">${figs.join('')}</div>` : table(src, ctx) || (cap ? '' : `<pre>${esc(src.slice(0, 1200))}</pre>`)
   const caption = cap ? `<div class="caption"><b>${word} ${esc((label && ctx.refs[label]) ?? '')}</b> ${render(src.slice(cap[0] - from, cap[1] - from), ctx)}</div>` : ''
   return { html: body + caption, focus: cap ?? undefined }
@@ -310,6 +310,8 @@ export function scan(src: string, ctx: Context, whole = true): Scan {
 function layout(src: string, P: Piece[], start: number, end: number) {
   const solid = P.filter(p => p.kind === 'hide' || p.kind === 'html' || p.kind === 'block').sort((a, b) => a.from - b.from || b.to - a.to)
   const lined = new Set(P.filter(p => p.kind === 'line').map(p => src.lastIndexOf('\n', p.from - 1) + 1))
+  // A hidden line takes its line break along, so the next line's style must start where the hidden one did.
+  const gone = new Map<number, number>()
   let prevText = false, k = 0, at = start === 0 ? 0 : src.indexOf('\n', start) + 1
   while (at > 0 || start === 0) {
     if (at >= end || at < 0) break
@@ -332,7 +334,7 @@ function layout(src: string, P: Piece[], start: number, end: number) {
       if (!seen && !src.slice(x, to).trim()) kind = 'gone'
       else if (/^\s*\\item\b/.test(src.slice(at, to))) { prevText = false; P.push({ from: at, to: at, kind: 'line', cls: 'li' }) }
     }
-    if (kind === 'gone') { const scope: [number, number] = [at, to]; P.push({ from: at, to: Math.min(to + 1, src.length), kind: 'hide', scope }) }
+    if (kind === 'gone') { const scope: [number, number] = [at, to]; P.push({ from: at, to: Math.min(to + 1, src.length), kind: 'hide', scope }); gone.set(to + 1, gone.get(at) ?? at) }
     else {
       if (kind === 'text' && prevText) P.push({ from: at - 1, to: at, kind: 'join' })
       if (kind === 'blank') P.push({ from: at, to: at, kind: 'line', cls: 'gap' })
@@ -342,6 +344,7 @@ function layout(src: string, P: Piece[], start: number, end: number) {
     if (to >= src.length) break
     at = to + 1
   }
+  for (const p of [...P]) if (p.kind === 'line') { const first = gone.get(src.lastIndexOf('\n', p.from - 1) + 1); if (first !== undefined) P.push({ ...p, from: first, to: first }) }
 }
 
 /**

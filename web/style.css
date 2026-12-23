@@ -235,3 +235,10 @@ a{color:inherit;text-decoration:none}
 .entries button:hover{background:var(--hover)}
 .entries svg{color:var(--dim)}.entries .pickable{font-weight:600}.entries .pickable svg{color:var(--act)}
 .choose{display:flex;align-items:center;gap:8px;padding:10px 12px;border-top:1px solid var(--line)}
+
+.review .cm-content{cursor:text}
+.review .remark{display:none}
+.review .name{border:1px solid var(--line);border-radius:6px;background:var(--bg);padding:4px 8px;width:180px}
+.review .name.missing{border-color:var(--del)}
+.say b,.row .c b{font-weight:600}
+@media (max-width:1000px){.app.review{grid-template:"h h" 46px "d p" minmax(0,1fr)/minmax(0,1fr) minmax(260px,36vw)}.review .outline,.review header .dim{display:none}}

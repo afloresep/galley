@@ -4,6 +4,7 @@ import type { ServerResponse } from 'node:http'
 import { basename, join, relative, resolve } from 'node:path'
 import { zipSync } from 'fflate'
 import { place, placeAll } from '../shared/edits.ts'
+import { readComments, reviewCopy } from './review.ts'
 import type { Anchor, Context, Pick, Project, Reply, Round, State, Thread } from '../shared/types.ts'
 import { ask, Denied, writePrompt, type Running } from './agents.ts'
 import { Refused, sendFile, type Route } from './http.ts'
@@ -81,7 +82,7 @@ export async function openPaper(project: Project): Promise<Paper> {
   function promptFor(t: Thread, round: Round) {
     const source = readSource(project, t.file).text
     const at = source.indexOf('\n\n', t.to), from = Math.max(0, t.from - 5000), to = Math.min(source.length, Math.max(at, t.to) + 3000)
-    const talk = t.rounds.slice(0, t.rounds.indexOf(round) + 1).flatMap(r => [{ who: 'Author', text: r.ask }, ...(r === round ? [] : r.replies.filter(a => a.state === 'done').map(a => ({ who: a.label, text: a.text, edits: a.edits })))])
+    const talk = t.rounds.slice(0, t.rounds.indexOf(round) + 1).flatMap(r => [{ who: r.by ? `${r.by} (a collaborator who read the paper)` : 'Author', text: r.ask }, ...(r === round ? [] : r.replies.filter(a => a.state === 'done').map(a => ({ who: a.label, text: a.text, edits: a.edits })))])
     return writePrompt({
       file: where(join(project.dir, t.file)), line: source.slice(0, t.from).split('\n').length, passage: source.slice(t.from, t.to) || t.quote, around: source.slice(from, to),
       talk, rules, data: dataFiles(project), paper: project.name, outline: outline(project, ctx).filter(h => h.level === 1).map(h => `${h.number} ${h.html.replace(/<[^>]+>/g, '')}`.trim()).join('; '),
@@ -162,7 +163,7 @@ export async function openPaper(project: Project): Promise<Paper> {
     const out = [`# Comments on ${project.name}`, '']
     for (const t of [...threads.values()].sort((a, b) => a.file.localeCompare(b.file) || a.from - b.from)) {
       out.push(`## ${names[t.status]}: ${t.file}`, '', ...t.about.split('\n').map(l => '> ' + l), '')
-      for (const r of t.rounds) { out.push(`**Author:** ${r.ask}`, ''); for (const a of r.replies) if (a.state === 'done') out.push(`**${a.label}:** ${a.text}`, '', ...a.edits.flatMap(e => ['Suggested:', '', '```latex', e.new, '```', ''])) }
+      for (const r of t.rounds) { out.push(`**${r.by ?? 'Author'}:** ${r.ask}`, ''); for (const a of r.replies) if (a.state === 'done') out.push(`**${a.label}:** ${a.text}`, '', ...a.edits.flatMap(e => ['Suggested:', '', '```latex', e.new, '```', ''])) }
       if (t.applied.length) out.push('**Final text:**', '', ...t.applied.flatMap(e => ['```latex', e.new, '```', '']))
     }
     return out.join('\n')
@@ -212,6 +213,8 @@ export async function openPaper(project: Project): Promise<Paper> {
       for (const r of t.rounds) r.replies = r.replies.filter(a => a.state !== 'waiting')
       t.rounds.push(round); t.status = 'open'; send(t, round, picks); return t
     }],
+    // Comments from a review copy. No model is asked until the author wants one.
+    ['POST', /^\/api\/comments$/, (_, b) => { const r = readComments(project, b, threads); for (const t of r.threads) { threads.set(t.id, t); touch(t) } return r }],
     ['POST', /^\/api\/drafts$/, (_, b) => { const picks = checked(b); for (const t of threads.values()) if (t.status === 'draft') { t.status = 'open'; send(t, t.rounds.at(-1)!, picks) } return {} }],
     ['POST', /^\/api\/threads\/([\w-]+)\/stop$/, m => { const t = thread(m[1]); stop(t); touch(t); return t }],
     ['PATCH', /^\/api\/threads\/([\w-]+)$/, (m, b) => {
@@ -238,10 +241,11 @@ export async function openPaper(project: Project): Promise<Paper> {
     ['GET', /^\/api\/to-pdf$/, (_, __, url) => toPdf(project, url.searchParams.get('file') ?? '', Number(url.searchParams.get('line')))],
     ['GET', /^\/api\/from-pdf$/, (_, __, url) => fromPdf(project, Number(url.searchParams.get('page')), Number(url.searchParams.get('x')), Number(url.searchParams.get('y')))],
     ['GET', /^\/api\/figure$/, async (_, __, url, res) => { const f = await figure(project, url.searchParams.get('path') ?? ''); if (!f) throw new Refused(404, 'No such figure'); return sendFile(res, f.path, f.type) }],
-    ['GET', /^\/api\/export\/(latex|pdf|comments)$/, async (m, _, __, res) => {
+    ['GET', /^\/api\/export\/(latex|pdf|comments|review)$/, async (m, _, __, res) => {
       const name = project.name.replace(/[^\w.-]+/g, '-')
-      const give = (data: Buffer | string, ext: string, type: string) => { res.writeHead(200, { 'content-type': type, 'content-disposition': `attachment; filename="${name}.${ext}"` }); res.end(data) }
+      const give = (data: Buffer | string, ext: string, type: string) => { res.writeHead(200, { 'content-type': type, 'content-disposition': `attachment; filename="${name}${m[1] === 'review' ? '-review' : ''}.${ext}"` }); res.end(data) }
       if (m[1] === 'latex') give(archive(), 'zip', 'application/zip')
+      else if (m[1] === 'review') give(await reviewCopy(project, ctx), 'html', 'text/html; charset=utf-8')
       else if (m[1] === 'comments') give(decisions(), 'md', 'text/markdown; charset=utf-8')
       else { const b = (await make()) as { pdf: boolean }; if (!b.pdf) throw new Refused(500, 'The paper did not compile'); give(readFileSync(pdfPath(project)), 'pdf', 'application/pdf') }
     }],

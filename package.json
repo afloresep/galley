@@ -11,8 +11,8 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "vite build",
-    "prepare": "vite build",
+    "build": "vite build && vite build -c vite.review.config.ts",
+    "prepare": "npm run build",
     "dev": "vite",
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts"

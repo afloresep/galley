@@ -48,6 +48,7 @@ function App({ first }: { first: State }) {
   const [toast, setToast] = useState('')
 
   const host = useRef<HTMLDivElement>(null), ms = useRef<Manuscript | null>(null), composer = useRef<HTMLTextAreaElement>(null)
+  const picker = useRef<HTMLInputElement>(null)
   const base = useRef(''), dirty = useRef(false), timer = useRef(0), chain = useRef<Promise<unknown>>(Promise.resolve()), jump = useRef<((m: Manuscript) => void) | null>(null)
   const live = useRef({ file, active, view }); live.current = { file, active, view }
 
@@ -128,7 +129,7 @@ function App({ first }: { first: State }) {
         change: changed,
         pick: id => { if (live.current.active !== id) openThread(id, false) },
         openFile: n => { const f = project.files.find(x => x === n || x === n + '.tex'); if (f) void goFile(f) },
-      }, view !== 'changes')
+      }, view === 'changes' ? 'edit' : 'read')
       if (jump.current) { const j = jump.current; jump.current = null; requestAnimationFrame(() => m && j(m)) }
     })().catch(failed)
     return () => { gone = true; m?.destroy(); if (ms.current === m) ms.current = null; setPending(null) }
@@ -238,6 +239,27 @@ function App({ first }: { first: State }) {
   useEffect(() => { const f = (e: KeyboardEvent) => keys.current(e); addEventListener('keydown', f); return () => removeEventListener('keydown', f) }, [])
   useEffect(() => { if (!menu) return; const f = (e: MouseEvent) => { if (!(e.target as HTMLElement).closest('.export')) setMenu(false) }; addEventListener('mousedown', f); return () => removeEventListener('mousedown', f) }, [menu])
 
+  const bringIn = async (f: File | undefined) => {
+    if (!f) return
+    try {
+      let data: unknown
+      try { data = JSON.parse(await f.text()) } catch { throw new Error('This is not a comments file from a review copy') }
+      if (dirty.current && !(await save())) return
+      const r = await api<{ by: string; threads: Thread[]; old: number; lost: number }>('POST', '/comments', data)
+      r.threads.forEach(put); setTab('open')
+      const n = r.threads.length
+      say(n ? `${n} ${n === 1 ? 'comment' : 'comments'} from ${r.by}${r.lost ? `. ${r.lost} on text that has changed since` : ''}` : r.old ? `You already have these comments from ${r.by}` : 'This file has no comments')
+    } catch (e) { failed(e) }
+  }
+  // A file dropped on the page would otherwise be typed into the paper.
+  const dropped = useRef(bringIn); dropped.current = bringIn
+  useEffect(() => {
+    const over = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault() }
+    const drop = (e: DragEvent) => { if (!e.dataTransfer?.types.includes('Files')) return; e.preventDefault(); e.stopPropagation(); void dropped.current(e.dataTransfer.files[0]) }
+    addEventListener('dragover', over, true); addEventListener('drop', drop, true)
+    return () => { removeEventListener('dragover', over, true); removeEventListener('drop', drop, true) }
+  }, [])
+
   const setRules = (r: string[]) => { void api<string[]>('PUT', '/rules', { rules: r }).then(x => setState(s => ({ ...s, rules: x }))).catch(failed) }
   const count = (h: (typeof outline)[number], i: number) => {
     const nx = outline.slice(i + 1).find(x => x.file === h.file && x.level === 1)
@@ -260,8 +282,13 @@ function App({ first }: { first: State }) {
         <button className="btn" aria-pressed={showPdf} onClick={togglePdf}>PDF</button>
         <button className="btn" onClick={() => void (dirty.current ? save() : Promise.resolve()).then(() => setPast(true))}>History</button>
         <div className="export">
-          <button className="btn line" aria-haspopup="true" aria-expanded={menu} onClick={() => setMenu(!menu)}>Export</button>
-          {menu && <div className="menu">{[['latex', 'LaTeX folder', '.zip'], ['pdf', 'PDF', '.pdf'], ['comments', 'Comments and decisions', '.md']].map(([k, n, x]) => <button key={k} onClick={async () => { setMenu(false); if (dirty.current) await save(); location.href = 'api/export/' + k }}>{n}<small>{x}</small></button>)}</div>}
+          <button className="btn line" aria-haspopup="true" aria-expanded={menu} onClick={() => setMenu(!menu)}>Share</button>
+          {menu && <div className="menu">{[['latex', 'LaTeX folder', '.zip'], ['pdf', 'PDF', '.pdf'], ['comments', 'Comments and decisions', '.md']].map(([k, n, x]) => <button key={k} onClick={async () => { setMenu(false); if (dirty.current) await save(); location.href = 'api/export/' + k }}>{n}<small>{x}</small></button>)}
+            <p>With a collaborator</p>
+            <button title="The whole paper in one file. They comment in their browser and send you a file back." onClick={async () => { setMenu(false); if (dirty.current) await save(); say('Preparing the review copy'); location.href = 'api/export/review' }}>Review copy to send<small>.html</small></button>
+            <button onClick={() => { setMenu(false); picker.current?.click() }}>Import their comments<small>.json</small></button>
+          </div>}
+          <input ref={picker} type="file" accept=".json,application/json" hidden onChange={e => { void bringIn(e.target.files?.[0]); e.target.value = '' }} />
         </div>
       </header>
 

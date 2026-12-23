@@ -174,7 +174,7 @@ export type Question = { file: string; line: number; passage: string; around: st
 
 export function writePrompt(q: Question): string {
   const talk = q.talk.map(t => `${t.who}: ${t.text}${t.edits?.length ? `\n(proposed: ${JSON.stringify(t.edits)})` : ''}`).join('\n\n')
-  return `You are helping an author revise a scientific paper written in LaTeX. The author selected a passage and left a comment. Answer the comment.
+  return `You are helping an author revise a scientific paper written in LaTeX. The author, or a collaborator who read the paper, selected a passage and left a comment. Answer it for the author.
 
 How to answer
 - "reply": speak to the author in plain words, at most 80 words unless the question needs more. If the comment asks something, answer it directly and honestly, and disagree when the comment would make the paper worse or less accurate.
@@ -201,6 +201,6 @@ ${q.passage}
 ${talk}
 </conversation>
 
-Answer the author's last message.`
+Answer the last message.`
 }
 

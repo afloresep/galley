@@ -70,7 +70,8 @@ function Row({ t, ctx, file, onOpen }: { t: Thread; ctx: Context; file: string; 
   const r = lastRound(t).replies, busy = r.filter(a => a.state === 'running'), edits = r.filter(a => a.edits.length)
   const meta = t.status === 'draft' ? 'Not sent' : isHeld(t) ? 'Waiting for internet' : t.status === 'accepted' ? `Accepted${shownReply(t) ? ' from ' + shownReply(t)!.label : ''}` : t.status === 'rejected' ? 'Closed without changes'
     : busy.length ? `${busy.map(a => a.label).join(', ')}: ${busy[0].activity.toLowerCase() || 'thinking'}` : edits.length ? `Suggestion from ${edits.map(a => a.label).join(', ')}` : r.length && r.every(a => a.state === 'error') ? 'No answer' : r.length ? 'Answered' : ''
-  return <button className="row" onClick={onOpen}><Html className="q" tex={t.about} ctx={ctx} /><span className="c">{lastRound(t).ask}</span><span className="m">{meta}{t.file !== file && ` · ${t.file}`}</span></button>
+  const by = lastRound(t).by
+  return <button className="row" onClick={onOpen}><Html className="q" tex={t.about} ctx={ctx} /><span className="c">{by && <b>{by}: </b>}{lastRound(t).ask}</span><span className="m">{[meta, t.file !== file && t.file].filter(Boolean).join(' · ')}</span></button>
 }
 
 function Opened(p: Props & { t: Thread }) {
@@ -87,8 +88,8 @@ function Opened(p: Props & { t: Thread }) {
   return (
     <section className="open" id="opened" tabIndex={-1} aria-label="Comment">
       <Html className="quote" tex={t.about} ctx={ctx} />
-      {t.rounds.slice(0, -1).map(x => { const a = x.replies.find(y => y.state === 'done'); return <div className="past" key={x.id}><p className="say">{x.ask}</p>{a && <p className="reply"><b>{a.label}</b> <Rich text={a.text} /></p>}</div> })}
-      <p className="say">{round.ask}</p>
+      {t.rounds.slice(0, -1).map(x => { const a = x.replies.find(y => y.state === 'done'); return <div className="past" key={x.id}><p className="say">{x.by && <b>{x.by}: </b>}{x.ask}</p>{a && <p className="reply"><b>{a.label}</b> <Rich text={a.text} /></p>}</div> })}
+      <p className="say">{round.by && <b>{round.by}: </b>}{round.ask}</p>
 
       {replies.length > 0 && !compare && <div className="models" role="group" aria-label="Answers">
         {replies.map(a => <button key={a.id} aria-pressed={a === r} onClick={() => { p.setEditing(false); act.select(t, a.id) }}><Glyph provider={provider(a)} />{a.label}{a.state === 'running' && <span className="pulse" aria-label="answering" />}</button>)}
@@ -107,6 +108,7 @@ function Opened(p: Props & { t: Thread }) {
           : t.status === 'accepted' ? null : r.edits.map((e, i) => <NewText key={i} e={e} ctx={ctx} />))}
         {undecided && r.state === 'done' && r.edits.length > 0 && !usable && p.file === t.file && <p className="reply dim">The text has changed since this suggestion, so it no longer fits. Ask again for a new one.</p>}
       </>}
+      {round.by && !replies.length && t.from === t.to && <p className="reply dim">This passage has changed since {round.by} read it.</p>}
 
       <div className="acts">
         {undecided && usable && !compare && <><button className="btn main" onClick={accept}>Accept <kbd>{editing ? `${CTRL} ↵` : 'A'}</kbd></button>{!editing && <button className="btn line" onClick={() => p.setEditing(true)}>Edit <kbd>E</kbd></button>}</>}
