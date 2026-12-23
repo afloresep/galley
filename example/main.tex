@@ -1,0 +1,39 @@
+\documentclass{article}
+\usepackage{amsmath}
+\newcommand{\ours}{\textsc{Ours}}
+\title{An Example Paper}
+\author{A. Author}
+\begin{document}
+\maketitle
+\begin{abstract}
+This short paper is here to try Galley with.
+Select a sentence, write a comment and choose who should answer it.
+\end{abstract}
+
+\section{Method}
+\label{sec:method}
+We fit the parameters $\theta$ by minimising the squared error
+\begin{equation}
+\label{eq:loss}
+L(\theta) = \sum_{i=1}^{n} \bigl(y_i - f_\theta(x_i)\bigr)^2 .
+\end{equation}
+
+\section{Results}
+Table~\ref{tab:scores} compares both methods over three seeds.
+\ours{} reaches a mean score of 0.75, which is \textbf{18\% higher} than the baseline.
+The loss in Eq.~\eqref{eq:loss} is the same for both.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lc}
+\hline
+Method & Mean score \\
+\hline
+Baseline & 0.60 \\
+\ours & 0.71 \\
+\hline
+\end{tabular}
+\caption{Mean score over three seeds.}
+\label{tab:scores}
+\end{table}
+\end{document}
