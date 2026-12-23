@@ -62,4 +62,6 @@ What you select, the text around it and any file a model opens go to that model'
 - `~/.config/galley/`: your list of papers and models. `~/.cache/galley/`: compiled PDFs and figure previews. `~/Galley/`: zips you upload.
 - `shared/latex.ts` turns source into what you read. `server/agents.ts` holds the three model adapters, and `server/models.ts` the waiting line.
 
-The text font is Latin Modern (GUST Font License). Provider logos come from Simple Icons and belong to their owners.
+## Licence
+
+[MIT](LICENSE) for the code. The text font is Latin Modern (GUST Font License). Provider logos come from Simple Icons and belong to their owners.
