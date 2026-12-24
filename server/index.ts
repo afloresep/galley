@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
-import type { Listed, Thread } from '../shared/types.ts'
+import type { Job, Listed, Thread } from '../shared/types.ts'
 import { dispatch, readBody, Refused, sendFile, type Route } from './http.ts'
-import { keep, readJson, recall } from './models.ts'
+import { bringIn, jobOf, READS, startRebuild, stopJob } from './convert.ts'
+import { keep, models, modelsReady, online, readJson, recall } from './models.ts'
 import { openPaper, type Paper } from './paper.ts'
 import { isPaper, openProject, paperId, repository } from './project.ts'
 
@@ -26,11 +27,22 @@ async function bring(target: string, context?: string | null) {
   return { id, name: project.name, context: project.context }
 }
 
-const waiting = (k: Known) => readJson<Thread[]>(join(dirname(k.path), '.galley', 'threads.json'), []).filter(t => t.rounds.some(r => r.replies.some(a => a.state === 'waiting'))).length
-const list = (): Listed[] => known.map(k => ({ ...k, there: existsSync(k.path), waiting: waiting(k) }))
+const threads = (k: Known) => readJson<Thread[]>(join(dirname(k.path), '.galley', 'threads.json'), [])
+const waiting = (all: Thread[]) => all.filter(t => t.rounds.some(r => r.replies.some(a => a.state === 'waiting'))).length
+const list = (): Listed[] => known.map(k => { const all = threads(k); return { ...k, there: existsSync(k.path), waiting: waiting(all), open: all.filter(t => !t.whole && (t.status === 'open' || t.status === 'draft')).length } })
+
+const handed = (name: string, data: Buffer) => bringIn(name, data).catch(e => { throw new Refused(400, (e as Error).message) })
+const view = ({ id, state, done, total, note, path }: Job): Job => ({ id, state, done, total, note, path })
 
 const routes: Route[] = [
-  ['GET', /^\/api\/home$/, () => ({ galley: true, papers: list() })],
+  ['GET', /^\/api\/home$/, () => ({ galley: true, papers: list(), models })],
+  // Which providers can be reached now, to choose how a PDF is rebuilt.
+  ['GET', /^\/api\/online$/, async () => { await Promise.race([modelsReady, new Promise(r => setTimeout(r, 4000))]); const up = await Promise.all([...new Set(models.map(m => m.provider))].map(async p => [p, await online(p)] as const)); return { models, up: up.filter(u => u[1]).map(u => u[0]) } }],
+  // A file from this computer that has to become LaTeX first.
+  ['POST', /^\/api\/import$/, async (_, b) => { const path = resolve(String(b.path)); if (!existsSync(path)) throw new Refused(400, 'This file is not there any more'); return handed(basename(path), readFileSync(path)) }],
+  ['POST', /^\/api\/rebuild$/, (_, b) => { try { return view(startRebuild(String(b.path), b.pick ?? null)) } catch (e) { throw new Refused(400, (e as Error).message) } }],
+  ['GET', /^\/api\/rebuild\/([\w-]+)$/, m => { const j = jobOf(m[1]); if (!j) throw new Refused(404, 'Galley was closed before this finished. Add the PDF again.'); return view(j) }],
+  ['DELETE', /^\/api\/rebuild\/([\w-]+)$/, m => { stopJob(m[1]); return {} }],
   ['POST', /^\/api\/open$/, async (_, b) => {
     try { return await bring(String(b.path), b.context === null ? null : b.context ? String(b.context) : undefined) } catch (e) { throw new Refused(400, (e as Error).message) }
   }],
@@ -41,7 +53,7 @@ const routes: Route[] = [
       if (!statSync(path).isDirectory()) path = dirname(path)
       const all = readdirSync(path).filter(n => !n.startsWith('.') && n !== 'node_modules').sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
       const folder = (n: string) => { try { return statSync(join(path, n)).isDirectory() } catch { return false } }
-      return { path, parent: dirname(path) === path ? null : dirname(path), folders: all.filter(folder), drafts: all.filter(n => (/\.zip$/i.test(n) || isPaper(join(path, n))) && !folder(n)) }
+      return { path, parent: dirname(path) === path ? null : dirname(path), folders: all.filter(folder), drafts: all.filter(n => (READS.includes(extname(n).slice(1).toLowerCase()) && !/\.(tex|txt|html?|gz)$/i.test(n) || /\.tar\.gz$/i.test(n) || isPaper(join(path, n))) && !folder(n)) }
     } catch { throw new Refused(400, 'This folder cannot be opened') }
   }],
   // The results folder to suggest for a draft.
@@ -51,17 +63,6 @@ const routes: Route[] = [
     return { context: await repository(statSync(path).isDirectory() ? path : dirname(path)) }
   }],
 ]
-
-/** Keeps an uploaded zip in ~/Galley. The same zip again gives the same draft; another one with that name gets a number. */
-function store(name: string, data: Buffer) {
-  const dir = join(homedir(), 'Galley'), stem = basename(name).replace(/\.zip$/i, '').replace(/[^\p{L}\p{N} ._-]/gu, '-').replace(/^\.+/, '') || 'paper'
-  mkdirSync(dir, { recursive: true })
-  for (let i = 1; ; i++) {
-    const path = join(dir, `${stem}${i > 1 ? `-${i}` : ''}.zip`)
-    if (!existsSync(path)) { writeFileSync(path, data); return { path } }
-    if (readFileSync(path).equals(data)) return { path }
-  }
-}
 
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.otf': 'font/otf', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.svg': 'image/svg+xml' }
 const dist = join(import.meta.dirname, '../dist')
@@ -82,9 +83,8 @@ export async function serve(port: number) {
         if (!open.has(at[1])) { if (!k || !existsSync(k.path)) throw new Refused(404, 'This paper is not on this computer any more'); await bring(k.path) }
         if (await dispatch((await open.get(at[1])!).routes, path, req, res, url)) return
       } else if (path === '/api/upload' && req.method === 'POST') {
-        const data = await readBody(req, 300e6)
-        if (data.toString('latin1', 0, 2) !== 'PK') throw new Refused(400, 'This is not a zip file')
-        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(store(url.searchParams.get('name') ?? '', data))); return
+        const got = await handed(url.searchParams.get('name') ?? 'paper', await readBody(req, 300e6))
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(got)); return
       } else if (await dispatch(routes, path, req, res, url)) return
       if (req.method !== 'GET' || path.startsWith('/api/')) throw new Refused(404, 'Not found')
       const asset = join(dist, decodeURIComponent(path))
@@ -101,7 +101,7 @@ export async function serve(port: number) {
   process.on('SIGINT', close).on('SIGTERM', close)
   await new Promise<void>((ok, no) => { server.on('error', no); server.listen(port, '127.0.0.1', ok) })
   // Papers with comments that still have to go out.
-  for (const k of known) if (existsSync(k.path) && waiting(k)) void bring(k.path).catch(e => console.error(`${k.name}: ${e.message}`))
+  for (const k of known) if (existsSync(k.path) && waiting(threads(k))) void bring(k.path).catch(e => console.error(`${k.name}: ${e.message}`))
 }
 
 export { bring }

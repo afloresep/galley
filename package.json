@@ -25,6 +25,7 @@
     "@codemirror/view": "^6.44.4",
     "fflate": "^0.8.4",
     "katex": "^0.19.1",
+    "pandoc-wasm": "^1.2.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
@@ -35,6 +36,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "lucide-react": "^1.96.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.5"
   }

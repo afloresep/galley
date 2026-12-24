@@ -2,11 +2,11 @@ import { defaultKeymap, deleteCharBackward, deleteCharForward, history, historyK
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { Annotation, Compartment, EditorSelection, EditorState, StateEffect, StateField, Transaction, Facet, type Extension, type Range } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, drawSelection, keymap, type DecorationSet } from '@codemirror/view'
-import { placeAll, wordDiff, type Placed } from '../shared/edits.ts'
+import { changesOf, placeAll, wordDiff, type Placed } from '../shared/edits.ts'
 import { guard, render, scan, type Piece } from '../shared/latex.ts'
 import type { Anchor, Context, Edit } from '../shared/types.ts'
 
-export type Mark = Anchor & { on: boolean; quiet: boolean }
+export type Mark = Anchor & { on: boolean; quiet: boolean; /** Has an answer nobody read yet. */ fresh?: boolean }
 export type Look = { ctx: Context; marks: Mark[]; edits: Edit[]; near: number }
 export type Events = {
   select: (range: { from: number; to: number; box: DOMRect | null } | null) => void
@@ -111,10 +111,10 @@ function decorate(state: EditorState): Drawn {
     else if (p.kind === 'html') out.push(Decoration.replace({ widget: new Html(p.html!, p.cls) }).range(p.from, p.to))
     else {
       const noted = marks.find(m => !m.quiet && m.from < p.to && m.to > p.from)
-      out.push(Decoration.replace({ widget: new Html(p.html!, `block ${p.cls}${noted ? (noted.on ? ' noted on' : ' noted') : ''}`, true, p.focus ?? [p.from, p.to]), block: true }).range(p.from, p.to))
+      out.push(Decoration.replace({ widget: new Html(p.html!, `block ${p.cls}${noted ? ' noted' + (noted.on ? ' on' : '') + (noted.fresh ? ' fresh' : '') : ''}`, true, p.focus ?? [p.from, p.to]), block: true }).range(p.from, p.to))
     }
   }
-  for (const m of marks) if (m.to > m.from && !inEdit(m.from, m.to) && (!m.quiet || m.on)) out.push(Decoration.mark({ class: m.on ? 'note on' : 'note', attributes: { 'data-note': m.id } }).range(m.from, m.to))
+  for (const m of marks) if (m.to > m.from && !inEdit(m.from, m.to) && (!m.quiet || m.on)) out.push(Decoration.mark({ class: 'note' + (m.on ? ' on' : '') + (m.fresh ? ' fresh' : ''), attributes: { 'data-note': m.id } }).range(m.from, m.to))
   if (raw && raw.to > raw.from) out.push(Decoration.mark({ class: 'source' }).range(raw.from, raw.to))
   return { deco: Decoration.set(out, true), atoms: Decoration.set(atoms, true) }
 }
@@ -224,15 +224,17 @@ export class Manuscript {
   apply(edits: Edit[], near: number): Edit[] | null {
     const p = placeAll(this.text, edits, near); if (!p) return null
     this.view.dispatch({
-      changes: p.map(e => {
+      changes: p.flatMap(e => {
+        if (e.new) return changesOf(e)
         // Removing a sentence should not leave its spacing behind.
-        const gap = !e.new && /[ \n]/.test(this.text[e.to] ?? '') && /[ \n]/.test(this.text[e.from - 1] ?? '') ? 1 : 0
-        return { from: e.from, to: e.to + gap, insert: e.new }
+        return [{ from: e.from, to: e.to + (/[ \n]/.test(this.text[e.to] ?? '') && /[ \n]/.test(this.text[e.from - 1] ?? '') ? 1 : 0), insert: '' }]
       }), annotations: isolateHistory.of('full'),
     })
     return p.map(e => ({ old: e.old, new: e.new }))
   }
   show(pos: number, y: 'center' | 'start' = 'center') { this.view.dispatch({ effects: EditorView.scrollIntoView(Math.min(pos, this.view.state.doc.length), { y, yMargin: 90 }) }) }
+  /** Where a range is on the screen, or null when it is out of sight. */
+  box(from: number, to: number) { const a = this.view.coordsAtPos(from, 1), b = this.view.coordsAtPos(to, -1); return a || b ? { left: (b ?? a)!.left, top: (a ?? b)!.top, bottom: (b ?? a)!.bottom } : null }
   clearSelection() { this.view.dispatch({ selection: EditorSelection.cursor(this.view.state.selection.main.head) }) }
   lineAt(pos: number) { return this.view.state.doc.lineAt(Math.min(pos, this.view.state.doc.length)).number }
   posOfLine(n: number) { const d = this.view.state.doc; return d.line(Math.max(1, Math.min(n, d.lines))).from }

@@ -1,9 +1,9 @@
-import { unzipSync } from 'fflate'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve } from 'node:path'
+import { ARCHIVE, inside, openArchive, spill } from './archive.ts'
 import { readMacros, scan } from '../shared/latex.ts'
 import type { Build, Cite, Context, Heading, Project, Version } from '../shared/types.ts'
 
@@ -28,25 +28,16 @@ function inputs(dir: string, file: string, seen: string[] = []): string[] {
   return seen
 }
 
-export const inside = (dir: string, path: string) => {
-  const full = existsSync(path) ? realpathSync(path) : resolve(path)
-  return full === dir || full.startsWith(dir + sep)
-}
-
 /** The git repository around a folder, which is where the results behind a paper usually are. */
 export async function repository(dir: string): Promise<string | null> {
   const git = await run('git', ['rev-parse', '--show-toplevel'], { cwd: dir })
   return git.code === 0 ? git.out.trim() : null
 }
 
-/** Unpacks a zip into a folder of the same name beside it. A folder that is already there holds earlier work, so it is opened as it is. */
+/** Unpacks an archive into a folder of the same name beside it. A folder that is already there holds earlier work, so it is opened as it is. */
 export function unpack(zip: string): string {
-  const dir = zip.replace(/\.zip$/i, '')
-  if (!existsSync(dir)) {
-    const files = Object.entries(unzipSync(readFileSync(zip))).filter(([name]) => !name.endsWith('/') && !/(^|\/)(__MACOSX|\.galley)\//.test(name))
-    if (files.some(([name]) => !inside(dir, resolve(dir, name)))) throw new Error('This zip has files that point outside its own folder.')
-    for (const [name, data] of files) { mkdirSync(dirname(join(dir, name)), { recursive: true }); writeFileSync(join(dir, name), data) }
-  }
+  const dir = zip.replace(ARCHIVE, '')
+  if (!existsSync(dir)) { const files = openArchive(readFileSync(zip)); if (!files) throw new Error('This archive cannot be opened.'); spill(files, dir) }
   // Some zips hold the paper in a single folder.
   const seen = readdirSync(dir, { withFileTypes: true }).filter(e => !e.name.startsWith('.'))
   return seen.length === 1 && seen[0].isDirectory() ? join(dir, seen[0].name) : dir
@@ -54,18 +45,23 @@ export function unpack(zip: string): string {
 
 export const isPaper = (path: string) => { try { return path.endsWith('.tex') && /^[^%\n]*\\documentclass/m.test(readFileSync(path, 'utf8')) } catch { return false } }
 
+/** The papers in a folder, the likeliest first: the usual names, then the one that brings in most text. */
+export function mains(dir: string): string[] {
+  const weight = (f: string) => inputs(dir, f).reduce((n, x) => n + statSync(join(dir, x)).size, 0), usual = ['main.tex', 'ms.tex', 'paper.tex', 'manuscript.tex']
+  const rank = (f: string) => { const i = usual.indexOf(f.toLowerCase()); return i < 0 ? 9 : i }
+  return readdirSync(dir).filter(f => isPaper(join(dir, f))).sort((a, b) => rank(a) - rank(b) || weight(b) - weight(a))
+}
+
 export async function openProject(target: string, context?: string): Promise<Project> {
   let full = realpathSync(resolve(target))
-  if (/\.zip$/i.test(full)) full = unpack(full)
+  if (ARCHIVE.test(full)) full = unpack(full)
   const folder = statSync(full).isDirectory()
   const dir = folder ? full : dirname(full)
   let main = folder ? '' : basename(full)
   if (folder) {
-    const roots = readdirSync(dir).filter(f => isPaper(join(dir, f)))
-    main = roots.includes('main.tex') ? 'main.tex' : roots[0]
+    main = mains(dir)[0]
     if (!main) throw new Error(`No .tex file with \\documentclass in ${dir}`)
-    if (roots.length > 1 && main !== 'main.tex') throw new Error(`Several papers in ${dir}: ${roots.join(', ')}. Open one of them by name.`)
-  } else if (!main.endsWith('.tex')) throw new Error('Galley opens LaTeX for now: pass a .tex file, its folder or a zip of it.')
+  } else if (!main.endsWith('.tex')) throw new Error('Galley opens LaTeX for now: pass a .tex file, its folder or an archive of it. Other files can be added on the start page.')
   const ctx = context ? realpathSync(resolve(context)) : (await repository(dir)) ?? dir
   const store = join(dir, '.galley')
   mkdirSync(store, { recursive: true })
@@ -98,6 +94,15 @@ export function writeSource(p: Project, file: string, text: string) {
 function bibliography(p: Project, sources: string[]): Record<string, Cite> {
   const out: Record<string, Cite> = {}
   const names = new Set<string>()
+  // An arXiv archive often has only the finished list, as a .bbl file or in the text itself.
+  const main = join(p.dir, p.main.replace(/\.tex$/, '.bbl')), lists = [...sources, existsSync(main) ? readFileSync(main, 'utf8') : '']
+  let n = 0
+  for (const s of lists) for (const m of s.replace(/(^|[^\\])%.*/g, '$1').matchAll(/\\bibitem\s*(?:\[((?:[^[\]{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\])?\s*\{([^}]+)\}\s*([\s\S]*?)(?=\\bibitem|\\end\{thebibliography\}|$)/g)) {
+    n++
+    const plain = (t: string) => t.replace(/\\(?:newblock|em|it|bf|sc|emph|textit|textbf|url|href|natexlab|penalty\d*)\b/g, '').replace(/[{}]/g, '').replace(/~/g, ' ').replace(/\s+/g, ' ').trim()
+    const by = /^([\s\S]*?)\((\d{4}\w?|[^)]*)\)/.exec(plain(m[1] ?? ''))
+    out[m[2].trim()] = by ? { author: by[1].trim(), year: by[2], title: plain(m[3]).slice(0, 300) } : { author: plain(m[1] ?? '') || `[${n}]`, year: '', title: plain(m[3]).slice(0, 300) }
+  }
   for (const s of sources) for (const m of s.matchAll(/\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\{([^}]+)\}/g))
     for (const n of m[1].split(',')) names.add(n.trim().replace(/\.bib$/, '') + '.bib')
   for (const n of names) {
@@ -208,7 +213,10 @@ export async function build(p: Project): Promise<Build> {
   const cites = (a: string) => a.split('\n').filter(l => /\\(citation|bibdata|bibstyle)/.test(l)).join()
   const before = aux()
   let log = await latex()
-  if (/\\bibdata/.test(aux()) && (cites(before) !== cites(aux()) || !existsSync(root(p) + '.bbl'))) {
+  // The finished list of an arXiv archive, when its .bib did not come along.
+  const bbl = join(p.dir, p.main.replace(/\.tex$/, '.bbl')), bib = /\\bibdata\{([^}]*)\}/.exec(aux())?.[1].split(',') ?? [], ready = existsSync(bbl) && !bib.some(b => existsSync(join(p.dir, b.replace(/\.bib$/, '') + '.bib')))
+  if (ready) { const own = readFileSync(bbl); if (!existsSync(root(p) + '.bbl') || !readFileSync(root(p) + '.bbl').equals(own)) { writeFileSync(root(p) + '.bbl', own); log = await latex() } }
+  else if (/\\bibdata/.test(aux()) && (cites(before) !== cites(aux()) || !existsSync(root(p) + '.bbl'))) {
     const path = `${p.dir}:`
     await run('bibtex', [basename(root(p))], { cwd: out, env: { ...process.env, BIBINPUTS: path, BSTINPUTS: path } })
     log = await latex()

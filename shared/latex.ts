@@ -69,7 +69,7 @@ function cite(keys: string, cmd: string, ctx: Context): string {
   const items = keys.split(',').map(k => k.trim()).filter(Boolean).map(k => {
     const c = ctx.cites[k]
     if (!c) return `<span class="cite bad" title="Not in the bibliography">${esc(k)}?</span>`
-    const label = cmd.startsWith('citet') ? `${c.author} (${c.year})` : `${c.author}, ${c.year}`
+    const label = !c.year ? c.author : cmd.startsWith('citet') ? `${c.author} (${c.year})` : `${c.author}, ${c.year}`
     return `<span class="cite" title="${esc(c.title)}">${esc(label)}</span>`
   })
   return /^citet|^citealp|^citeauthor/.test(cmd) ? items.join('; ') : `(${items.join('; ')})`
@@ -144,7 +144,7 @@ export type Scan = { pieces: Piece[]; heads: { from: number; level: number; numb
 
 export function scan(src: string, ctx: Context, whole = true): Scan {
   const P: Piece[] = [], heads: Scan['heads'] = []
-  let counts = ctx.start?.counts ?? [0, 0, 0], appendix = ctx.start?.appendix ?? false
+  let counts = [...(ctx.start?.counts ?? [0, 0, 0])], appendix = ctx.start?.appendix ?? false
   const twin = (from: number, to: number, r?: [number, number]) => (r && (r[0] < from || r[1] > to) ? r : undefined)
   const hide = (from: number, to: number, scope: [number, number], pair?: [number, number]) => { if (to > from) P.push({ from, to, kind: 'hide', scope, pair: twin(from, to, pair ?? scope) }) }
   const html = (from: number, to: number, h: string, scope: [number, number] = [from, to], pair?: [number, number]) => P.push({ from, to, kind: 'html', html: h, scope, pair: twin(from, to, pair ?? scope) })
@@ -265,6 +265,7 @@ export function scan(src: string, ctx: Context, whole = true): Scan {
       if (cmd === 'footnote' && e > 0) { html(i, e, `<span class="foot">note: ${render(src.slice(a + 1, e - 1), ctx)}</span>`); i = e; continue }
       if (cmd === 'url' && e > 0) { html(i, e, `<span class="tt">${esc(src.slice(a + 1, e - 1))}</span>`); i = e; continue }
       if (cmd === 'href' && e > 0 && src[e] === '{') { const f = group(src, e, stop); if (f > 0) { html(i, f, render(src.slice(e + 1, f - 1), ctx)); i = f; continue } }
+      if (cmd === 'includegraphics' && e > 0) { block(i, e, floatCard('', src.slice(i, e), i, ctx).html!, 'card'); i = e; continue }
       if (cmd === 'item') { html(i, a, '<span class="bullet">•</span>'); i = a; continue }
       if (cmd === 'bibliography' && e > 0) { P.push({ from: i, to: i, kind: 'line', cls: 'h2' }); html(i, e, 'References'); i = e; continue }
       if ((cmd === 'input' || cmd === 'include') && e > 0) { html(i, e, `<span class="chip" data-open="${esc(src.slice(a + 1, e - 1))}">${esc(src.slice(a + 1, e - 1))}</span>`); i = e; continue }

@@ -38,7 +38,7 @@ export function online(provider: string): Promise<boolean> {
 
 // ---------- taking turns ----------
 
-const AT_ONCE = 3
+const AT_ONCE = 5
 type Job = { key: string; provider: string; go: () => Promise<void> }
 const line: Job[] = [], active: Record<string, number> = {}
 export function queue(job?: Job) {

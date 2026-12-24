@@ -80,6 +80,24 @@ export function wordDiff(a: string, b: string): Part[] {
   return out
 }
 
+/** The words an edit really changes, so comments on the rest of the passage stay on their words. Together they give exactly the new text. */
+export function changesOf(p: Placed): { from: number; to: number; insert: string }[] {
+  const A = p.old.match(/\s+|\S+/g) ?? [], B = p.new.match(/\s+|\S+/g) ?? []
+  const L = Array.from({ length: A.length + 1 }, () => new Uint16Array(B.length + 1))
+  for (let i = A.length - 1; i >= 0; i--) for (let j = B.length - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1])
+  const out: { from: number; to: number; insert: string }[] = []
+  let i = 0, j = 0, at = p.from
+  while (i < A.length || j < B.length) {
+    if (i < A.length && j < B.length && A[i] === B[j]) { at += A[i++].length; j++; continue }
+    const c = { from: at, to: at, insert: '' }
+    while ((i < A.length || j < B.length) && !(i < A.length && j < B.length && A[i] === B[j])) {
+      if (j >= B.length || (i < A.length && L[i + 1][j] >= L[i][j + 1])) c.to = at += A[i++].length; else c.insert += B[j++]
+    }
+    out.push(c)
+  }
+  return out
+}
+
 /** Paragraphs that differ between two versions of a file, paired so each can be shown as a word diff. */
 export function changedParagraphs(a: string, b: string): { old: string; new: string }[] {
   const split = (s: string) => s.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean)

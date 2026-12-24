@@ -1,33 +1,31 @@
-import { useEffect, useId, useRef, useState, type RefObject } from 'react'
+import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, CircleSlash, Clock, CloudOff, LoaderCircle, MessageSquare, MessageSquarePlus, PencilLine, Plus, RotateCw, Square, Trash2, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { placeAll } from '../shared/edits.ts'
-import { render } from '../shared/latex.ts'
+import type { Context, Edit, Model, Pick, Reply, Round, Status, Thread } from '../shared/types.ts'
 import { CTRL } from './api.ts'
-import { LOGO } from './logos.ts'
-import type { Context, Edit, Model, Pick, Reply, Status, Thread } from '../shared/types.ts'
+import { Composer, Glyph, Menu, ModelPicker } from './Composer.tsx'
+import { diffHtml } from './editor.ts'
+import { Rich, Tex } from './Rich.tsx'
 
 export type Tab = 'open' | 'later' | 'done'
 export const TABS: Record<Tab, Status[]> = { open: ['draft', 'open'], later: ['later'], done: ['accepted', 'rejected'] }
+export const tabOf = (t: Thread) => (Object.keys(TABS) as Tab[]).find(k => TABS[k].includes(t.status))!
 const NAMES: Record<Tab, string> = { open: 'Open', later: 'Later', done: 'Done' }
 
 export const lastRound = (t: Thread) => t.rounds[t.rounds.length - 1]
 export const shownReply = (t: Thread): Reply | undefined => t.rounds.flatMap(r => r.replies).find(a => a.id === t.selected)
+export const answers = (t: Thread) => t.rounds.flatMap(r => r.replies).filter(a => a.state === 'done' || a.state === 'error').length
+export const isBusy = (t: Thread) => lastRound(t).replies.some(a => a.state === 'running' || a.state === 'waiting')
 const isHeld = (t: Thread) => t.rounds.some(r => r.replies.some(a => a.state === 'waiting'))
-export const fits = (source: string, r: Reply | undefined, t: Thread) => !!r && r.state === 'done' && r.edits.length > 0 && !!placeAll(source, r.edits, t.from)
-
-const Html = ({ tex, ctx, className }: { tex: string; ctx: Context; className?: string }) => <span className={className} dangerouslySetInnerHTML={{ __html: render(tex, ctx) }} />
-export const Glyph = ({ provider }: { provider: string }) => {
-  const id = useId()
-  return (
-    <svg className={'glyph ' + provider} viewBox="0 0 24 24" aria-hidden="true">
-      {provider === 'gemini' && <linearGradient id={id} x1="0" y1="1" x2="1" y2="0"><stop offset=".1" stopColor="#3f86f6" /><stop offset=".6" stopColor="#8f7be8" /><stop offset="1" stopColor="#e0708a" /></linearGradient>}
-      <path d={LOGO[provider]} fill={provider === 'gemini' ? `url(#${id})` : undefined} />
-    </svg>
-  )
-}
+export const fits = (source: string, r: Reply | undefined, t: Thread) => !t.whole && !!r && r.state === 'done' && r.edits.length > 0 && !!placeAll(source, r.edits, t.from)
 const provider = (r: Reply) => r.model.split(':')[0]
+const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
 
 export type Actions = {
   open: (id: string) => void
+  back: () => void
+  move: (by: 1 | -1) => void
+  show: (t: Thread) => void
   tab: (t: Tab) => void
   select: (t: Thread, reply: string) => void
   accept: (t: Thread, edits: Edit[]) => void
@@ -36,136 +34,212 @@ export type Actions = {
   again: (t: Thread) => void
   stop: (t: Thread) => void
   remove: (t: Thread) => void
-  send: (text: string, draft: boolean) => Promise<boolean>
+  /** Without a thread it starts a new chat. */
+  reply: (t: Thread | undefined, text: string) => Promise<boolean>
+  /** Turns one suggestion of a chat, or all of them, into comments on their passages. */
+  take: (t: Thread, reply: string, index: number | undefined, accept: boolean) => Promise<void>
+  chat: (id: string) => void
   sendDrafts: () => void
-  forget: () => void
 }
 
-type Props = {
-  threads: Thread[]; tab: Tab; active: string; ctx: Context; source: string; file: string; editing: boolean; setEditing: (v: boolean) => void
-  pending: string; models: Model[]; picks: Pick[]; setPicks: (p: Pick[]) => void; act: Actions; composer: RefObject<HTMLTextAreaElement | null>
+export type PanelProps = {
+  side: 'comments' | 'chat'; setSide: (s: 'comments' | 'chat') => void
+  comments: Thread[]; chats: Thread[]; fresh: Set<string>; tab: Tab; active: string; chat: string
+  ctx: Context; source: string; file: string; editing: boolean; setEditing: (v: boolean) => void
+  models: Model[]; picks: Pick[]; setPicks: (p: Pick[]) => void; act: Actions
+  drafts: Record<string, string>; write: (key: string, text: string) => void
 }
 
-export function Panel(p: Props) {
-  const list = p.threads.filter(t => TABS[p.tab].includes(t.status)), drafts = p.threads.filter(t => t.status === 'draft').length, held = p.threads.filter(isHeld).length
-  const box = useRef<HTMLDivElement>(null)
-  useEffect(() => { box.current?.querySelector('.open')?.scrollIntoView({ block: 'nearest' }) }, [p.active, p.tab])
+export function Panel(p: PanelProps) {
+  const news = (l: Thread[]) => l.filter(t => p.fresh.has(t.id)).length, open = p.comments.filter(t => TABS.open.includes(t.status)).length
+  const current = p.comments.find(t => t.id === p.active)
+  const side = (k: 'comments' | 'chat', name: string, n: number, l: Thread[]) => <button role="tab" aria-selected={p.side === k} onClick={() => p.setSide(k)}>{name}{n > 0 && <span className="n">{n}</span>}{news(l) > 0 && <span className="dot" title={plural(news(l), 'new answer')} />}</button>
   return (
-    <aside className="panel" aria-label="Comments">
-      <div className="tabs" role="group" aria-label="Show comments">
-        {(Object.keys(TABS) as Tab[]).map(k => <button key={k} aria-pressed={k === p.tab} onClick={() => p.act.tab(k)}>{NAMES[k]}<span>{p.threads.filter(t => TABS[k].includes(t.status)).length}</span></button>)}
-      </div>
-      <div className="list" ref={box}>
-        {list.map(t => (t.id === p.active ? <Opened key={t.id} t={t} {...p} /> : <Row key={t.id} t={t} ctx={p.ctx} file={p.file} onOpen={() => p.act.open(t.id)} />))}
-        {!list.length && <p className="empty">{p.tab === 'open' ? (p.threads.length ? 'Nothing left to decide.' : 'Select text in the paper to write your first comment.') : p.tab === 'later' ? 'Comments you put off appear here.' : 'Accepted and rejected suggestions appear here.'}</p>}
-      </div>
-      {held > 0 && <div className="drafts" role="status"><span>No internet. {held} {held === 1 ? 'comment is' : 'comments are'} saved and will be sent when it is back.</span></div>}
-      {drafts > 0 && <div className="drafts"><span>{drafts} {drafts === 1 ? 'comment' : 'comments'} not sent</span><button className="btn line" onClick={p.act.sendDrafts}>Send all</button></div>}
-      <Composer {...p} />
+    <aside className="panel" aria-label="Comments and chat">
+      <div className="sides" role="tablist" aria-label="Comments or chat">{side('comments', 'Comments', open, p.comments)}{side('chat', 'Chat', 0, p.chats)}</div>
+      {p.side === 'chat' ? <Chat {...p} /> : current ? <Opened key={current.id} {...p} t={current} news={news(p.comments.filter(t => t !== current))} /> : <List {...p} />}
     </aside>
   )
 }
 
-function Row({ t, ctx, file, onOpen }: { t: Thread; ctx: Context; file: string; onOpen: () => void }) {
-  const r = lastRound(t).replies, busy = r.filter(a => a.state === 'running'), edits = r.filter(a => a.edits.length)
-  const meta = t.status === 'draft' ? 'Not sent' : isHeld(t) ? 'Waiting for internet' : t.status === 'accepted' ? `Accepted${shownReply(t) ? ' from ' + shownReply(t)!.label : ''}` : t.status === 'rejected' ? 'Closed without changes'
-    : busy.length ? `${busy.map(a => a.label).join(', ')}: ${busy[0].activity.toLowerCase() || 'thinking'}` : edits.length ? `Suggestion from ${edits.map(a => a.label).join(', ')}` : r.length && r.every(a => a.state === 'error') ? 'No answer' : r.length ? 'Answered' : ''
-  const by = lastRound(t).by
-  return <button className="row" onClick={onOpen}><Html className="q" tex={t.about} ctx={ctx} /><span className="c">{by && <b>{by}: </b>}{lastRound(t).ask}</span><span className="m">{[meta, t.file !== file && t.file].filter(Boolean).join(' · ')}</span></button>
+// ---------- the list of comments ----------
+function List(p: PanelProps) {
+  const list = p.comments.filter(t => TABS[p.tab].includes(t.status)), drafts = p.comments.filter(t => t.status === 'draft').length, held = [...p.comments, ...p.chats].filter(isHeld).length
+  return <>
+    <div className="subbar" role="group" aria-label="Show comments">
+      {(Object.keys(TABS) as Tab[]).map(k => <button key={k} className="btn small" aria-pressed={k === p.tab} onClick={() => p.act.tab(k)}>{NAMES[k]}<span className="n">{p.comments.filter(t => TABS[k].includes(t.status)).length}</span></button>)}
+    </div>
+    <div className="list">
+      {list.map(t => <Row key={t.id} t={t} p={p} />)}
+      {!list.length && <div className="empty">{p.tab === 'open' ? (p.comments.length ? 'Nothing left to decide.' : <><MessageSquarePlus /><b>Select text to comment on it</b>Every comment is a thread of its own. You can send several and keep reading while the models answer.</>) : p.tab === 'later' ? 'Comments you put off appear here.' : 'Accepted and closed comments appear here.'}</div>}
+    </div>
+    {held > 0 && <div className="strip" role="status"><CloudOff /><span>No internet. {held} saved, sent when it is back.</span></div>}
+    {drafts > 0 && <div className="strip"><span>{plural(drafts, 'comment')} not sent</span><span className="gap" /><button className="btn line small" onClick={p.act.sendDrafts}>Send {drafts > 1 ? 'all' : 'it'}</button></div>}
+  </>
 }
 
-function Opened(p: Props & { t: Thread }) {
-  const { t, act, ctx } = p, round = lastRound(t), replies = round.replies
-  const r = replies.find(a => a.id === t.selected) ?? replies[0]
-  const [compare, setCompare] = useState(false), [draft, setDraft] = useState<string[]>([])
-  const undecided = t.status === 'open' || t.status === 'later'
-  const usable = p.file === t.file && fits(p.source, r, t), options = replies.filter(a => fits(p.source, a, t))
-  const held = isHeld(t), busy = held || replies.some(a => a.state === 'running')
-  const { editing } = p
-  useEffect(() => { if (editing && r) setDraft(r.edits.map(e => e.new)) }, [editing, r?.id])
-  const accept = () => act.accept(t, editing ? r!.edits.map((e, i) => ({ old: e.old, new: draft[i] ?? e.new })) : r!.edits)
+function look(t: Thread, fresh: boolean): { icon: ReactNode; cls: string; text: string } {
+  const r = lastRound(t).replies, busy = r.filter(a => a.state === 'running'), edits = r.filter(a => a.edits.length), names = (l: Reply[]) => l.map(a => a.label).join(', ')
+  if (t.status === 'draft') return { icon: <CircleDashed />, cls: '', text: 'Not sent' }
+  if (isHeld(t)) return { icon: <CloudOff />, cls: '', text: 'Waiting for internet' }
+  if (busy.length) return { icon: <LoaderCircle className="spin" />, cls: 'busy', text: `${names(busy)}: ${busy[0].activity.toLowerCase() || 'thinking'}` }
+  if (t.status === 'accepted') return { icon: <CircleCheck />, cls: 'good', text: `Accepted${shownReply(t) ? ' from ' + shownReply(t)!.label : ''}` }
+  if (t.status === 'rejected') return { icon: <CircleSlash />, cls: '', text: 'Closed without changes' }
+  if (r.length && r.every(a => a.state === 'error')) return { icon: <CircleAlert />, cls: 'bad', text: 'No answer' }
+  const cls = fresh ? 'new' : ''
+  if (t.status === 'later') return { icon: <Clock />, cls, text: edits.length ? `Suggestion from ${names(edits)}` : 'For later' }
+  return edits.length ? { icon: <PencilLine />, cls, text: `Suggestion from ${names(edits)}` } : { icon: <MessageSquare />, cls, text: r.length ? `Answer from ${names(r)}` : 'Not answered' }
+}
 
+function Row({ t, p }: { t: Thread; p: PanelProps }) {
+  const fresh = p.fresh.has(t.id), l = look(t, fresh), round = lastRound(t)
   return (
-    <section className="open" id="opened" tabIndex={-1} aria-label="Comment">
-      <Html className="quote" tex={t.about} ctx={ctx} />
-      {t.rounds.slice(0, -1).map(x => { const a = x.replies.find(y => y.state === 'done'); return <div className="past" key={x.id}><p className="say">{x.by && <b>{x.by}: </b>}{x.ask}</p>{a && <p className="reply"><b>{a.label}</b> <Rich text={a.text} /></p>}</div> })}
-      <p className="say">{round.by && <b>{round.by}: </b>}{round.ask}</p>
-
-      {replies.length > 0 && !compare && <div className="models" role="group" aria-label="Answers">
-        {replies.map(a => <button key={a.id} aria-pressed={a === r} onClick={() => { p.setEditing(false); act.select(t, a.id) }}><Glyph provider={provider(a)} />{a.label}{a.state === 'running' && <span className="pulse" aria-label="answering" />}</button>)}
-        {undecided && options.length > 1 && <button onClick={() => { p.setEditing(false); setCompare(true) }}>Compare</button>}
-      </div>}
-
-      {compare && undecided ? <>
-        {options.map(a => <div className="alt" key={a.id}><div className="who"><Glyph provider={provider(a)} />{a.label}<span className="gap" /><button className="btn line" onClick={() => { act.select(t, a.id); act.accept(t, a.edits) }}>Accept</button></div>{a.edits.map((e, i) => <NewText key={i} e={e} ctx={ctx} />)}</div>)}
-        <button className="btn" onClick={() => setCompare(false)}>Show one at a time</button>
-      </> : r && <>
-        {r.state === 'running' && <p className="reply dim" role="status">{r.activity}</p>}
-        {r.state === 'waiting' && <p className="reply dim" role="status">Saved. {r.label} will be asked when there is internet.</p>}
-        {(r.state === 'done' || r.state === 'error') && <p className={'reply' + (r.state === 'error' ? ' bad' : '')}>{r.state === 'error' ? r.text : <Rich text={r.text} />}</p>}
-        {r.read.length > 0 && r.state !== 'running' && <details className="src"><summary>Read {r.read.length} {r.read.length === 1 ? 'file' : 'files'} in {r.seconds} s</summary>{r.read.map(f => <div key={f}>{f}</div>)}</details>}
-        {r.state === 'done' && r.edits.length > 0 && (editing ? r.edits.map((e, i) => <textarea key={i} className="edit" aria-label="Edit the suggestion" autoFocus={i === 0} value={draft[i] ?? e.new} onChange={x => setDraft(d => { const n = [...(d.length ? d : r.edits.map(y => y.new))]; n[i] = x.target.value; return n })} onKeyDown={x => { if (x.key === 'Enter' && (x.metaKey || x.ctrlKey)) { x.preventDefault(); accept() } if (x.key === 'Escape') p.setEditing(false) }} />)
-          : t.status === 'accepted' ? null : r.edits.map((e, i) => <NewText key={i} e={e} ctx={ctx} />))}
-        {undecided && r.state === 'done' && r.edits.length > 0 && !usable && p.file === t.file && <p className="reply dim">The text has changed since this suggestion, so it no longer fits. Ask again for a new one.</p>}
-      </>}
-      {round.by && !replies.length && t.from === t.to && <p className="reply dim">This passage has changed since {round.by} read it.</p>}
-
-      <div className="acts">
-        {undecided && usable && !compare && <><button className="btn main" onClick={accept}>Accept <kbd>{editing ? `${CTRL} ↵` : 'A'}</kbd></button>{!editing && <button className="btn line" onClick={() => p.setEditing(true)}>Edit <kbd>E</kbd></button>}</>}
-        {undecided && !busy && <button className="btn line" onClick={() => act.status(t, 'rejected')}>{options.length ? 'Reject' : 'Resolve'} <kbd>R</kbd></button>}
-        {t.status === 'open' && !busy && <button className="btn" onClick={() => act.status(t, 'later')}>Later <kbd>L</kbd></button>}
-        {t.status === 'later' && <button className="btn" onClick={() => act.status(t, 'open')}>Move to open</button>}
-        {busy && <button className="btn line" onClick={() => act.stop(t)}>{held ? 'Do not send' : 'Stop'}</button>}
-        {undecided && !busy && <button className="btn" onClick={() => act.again(t)} title="Ask the models chosen below to answer this comment too">Ask {p.picks.map(k => p.models.find(m => m.id === k.model)?.label).filter(Boolean).join(', ') || 'again'}</button>}
-        {(t.status === 'accepted' || t.status === 'rejected') && <button className="btn line" onClick={() => act.reopen(t)}>{t.status === 'accepted' ? 'Undo and reopen' : 'Reopen'}</button>}
-        {t.status === 'draft' && <button className="btn main" onClick={() => act.again(t)}>Send</button>}
-        {(t.status === 'draft' || t.status === 'rejected') && <button className="btn" onClick={() => act.remove(t)}>Delete</button>}
-      </div>
-    </section>
+    <button className={'row' + (fresh ? ' fresh' : '')} onClick={() => p.act.open(t.id)}>
+      <span className={'state ' + l.cls}>{l.icon}</span>
+      <span className="body">
+        <span className="c">{round.by && <b>{round.by}: </b>}{round.ask}</span>
+        <Tex className="q" tex={t.about} ctx={p.ctx} />
+        <span className="m">{l.text}{t.file !== p.file && ` · ${t.file}`}</span>
+      </span>
+      {fresh && <span className="dot" aria-label="New answer" />}
+    </button>
   )
 }
 
-/** Models write `code` and **bold** in their answers. */
-const Rich = ({ text }: { text: string }) => <>{text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map((s, i) => (i % 2 ? (s[0] === '`' ? <code key={i}>{s.slice(1, -1)}</code> : <b key={i}>{s.slice(2, -2)}</b>) : s))}</>
+// ---------- one conversation ----------
+const Say = ({ x }: { x: Round }) => <div className="say">{x.by && <b>{x.by}</b>}{x.ask}</div>
+const Diff = ({ e, ctx }: { e: Edit; ctx: Context }) => <div className="newtext" dangerouslySetInnerHTML={{ __html: diffHtml({ ...e, from: 0, to: 0 }, ctx) }} />
 
-const NewText = ({ e, ctx }: { e: Edit; ctx: Context }) => (e.new ? <div className="newtext"><Html tex={e.new} ctx={ctx} /></div> : <div className="newtext"><del><Html tex={e.old} ctx={ctx} /></del></div>)
+function Who({ replies, r, onPick, children }: { replies: Reply[]; r: Reply; onPick: (a: Reply) => void; children?: ReactNode }) {
+  if (replies.length < 2) return <div className="who"><Glyph provider={provider(r)} />{r.label}<span className="gap" />{children}</div>
+  return <div className="who models" role="group" aria-label="Answers">{replies.map(a => <button key={a.id} className="btn small" aria-pressed={a === r} onClick={() => onPick(a)}><Glyph provider={provider(a)} />{a.label}{a.state === 'running' && <LoaderCircle className="spin" />}</button>)}<span className="gap" />{children}</div>
+}
 
-function Composer(p: Props) {
-  const [text, setText] = useState(''), [menu, setMenu] = useState(false), [busy, setBusy] = useState(false)
-  const root = useRef<HTMLDivElement>(null)
-  const target = p.threads.find(t => t.id === p.active && TABS[p.tab].includes(t.status) && t.status !== 'draft')
-  const fresh = !!p.pending
-  const chosen = p.picks.map(k => p.models.find(m => m.id === k.model)).filter(m => !!m)
-  const ready = !!text.trim() && (fresh || !!target) && !busy
-  useEffect(() => {
-    if (!menu) return
-    const off = (e: MouseEvent) => { if (!root.current?.contains(e.target as Node)) setMenu(false) }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(false) }
-    addEventListener('mousedown', off); addEventListener('keydown', esc); return () => { removeEventListener('mousedown', off); removeEventListener('keydown', esc) }
-  }, [menu])
-  const go = async (draft: boolean) => { if (!ready) return; setBusy(true); if (await p.act.send(text, draft)) { setText(''); p.composer.current?.blur() } setBusy(false) } // leave the box, so A, E, R and L work on the answer
-  const toggle = (id: string) => {
-    const on = p.picks.some(k => k.model === id), effort = p.picks[0]?.effort ?? 'medium'
-    if (on) { if (p.picks.length > 1) p.setPicks(p.picks.filter(k => k.model !== id)) } else p.setPicks([...p.picks, { model: id, effort }].slice(-3))
-  }
-  return (
-    <div className="composer" ref={root}>
-      {fresh && <div className="target"><span>New comment on</span><Html className="q" tex={p.pending} ctx={p.ctx} /><button className="btn" onClick={p.act.forget}>Cancel</button></div>}
-      <div className="box">
-        <textarea ref={p.composer} value={text} onChange={e => setText(e.target.value)} aria-label={fresh ? 'New comment' : 'Reply'} placeholder={fresh ? 'Ask a question or say what to change' : target ? 'Reply, or select text to start a comment' : 'Select text in the paper to start a comment'}
-          onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void go(false) } }} />
-        <div className="bar">
-          <button className="btn" aria-haspopup="true" aria-expanded={menu} onClick={() => setMenu(!menu)}>{chosen[0] ? <><Glyph provider={chosen[0].provider} />{chosen[0].label}{chosen.length > 1 && ` and ${chosen.length - 1} more`}</> : 'Choose a model'}<svg viewBox="0 0 16 16"><path d="m5 6.5 3 3 3-3" /></svg></button>
-          <span className="gap" />
-          {fresh && <button className="btn" disabled={!ready} onClick={() => void go(true)} title="Keep it here and send all comments together">Add</button>}
-          <button className="btn main" disabled={!ready || !chosen.length} onClick={() => void go(false)}>Send</button>
-        </div>
+function Said({ r, ctx }: { r: Reply; ctx: Context }) {
+  if (r.state === 'running') return <p className="doing" role="status"><LoaderCircle className="spin" />{r.activity || 'Thinking'}</p>
+  if (r.state === 'waiting') return <p className="doing" role="status"><CloudOff />Saved. {r.label} will be asked when there is internet.</p>
+  return <>
+    {r.state === 'error' ? <p className="bad">{r.text || 'No answer'}</p> : r.text && <Rich text={r.text} ctx={ctx} />}
+    {r.read.length > 0 && <details className="src"><summary>Looked at {plural(r.read.length, 'source')} in {r.seconds} s</summary>{r.read.map(f => <div key={f}>{/^https?:/.test(f) ? <a href={f} target="_blank" rel="noreferrer">{f}</a> : f}</div>)}</details>}
+  </>
+}
+
+/** An earlier question in a comment, with its answers. */
+function Past({ x, ctx }: { x: Round; ctx: Context }) {
+  const [id, setId] = useState(''), r = x.replies.find(a => a.id === id) ?? x.replies.find(a => a.state === 'done') ?? x.replies[0]
+  return <div className="turn"><Say x={x} />{r && <div className="answer"><Who replies={x.replies} r={r} onPick={a => setId(a.id)} /><Said r={r} ctx={ctx} />{r.edits.length > 0 && <details className="src"><summary>Earlier suggestion</summary>{r.edits.map((e, i) => <Diff key={i} e={e} ctx={ctx} />)}</details>}</div>}</div>
+}
+
+function Opened(p: PanelProps & { t: Thread; news: number }) {
+  const { t, act, ctx, editing } = p, round = lastRound(t), replies = round.replies, r = replies.find(a => a.id === t.selected) ?? replies[0]
+  const [compare, setCompare] = useState(false), [draft, setDraft] = useState<string[]>([]), body = useRef<HTMLDivElement>(null)
+  const list = p.comments.filter(x => TABS[p.tab].includes(x.status)), at = list.indexOf(t)
+  const undecided = t.status === 'open' || t.status === 'later', here = p.file === t.file
+  const usable = !!r && r.state === 'done' && r.edits.length > 0 && (!here || fits(p.source, r, t)), options = replies.filter(a => a.state === 'done' && a.edits.length > 0 && (!here || fits(p.source, a, t)))
+  const held = isHeld(t), busy = isBusy(t), names = p.picks.map(k => p.models.find(m => m.id === k.model)?.label).filter(Boolean).join(', ')
+  useEffect(() => { if (editing && r) setDraft(r.edits.map(e => e.new)) }, [editing, r?.id])
+  // A long conversation opens at its latest question.
+  useLayoutEffect(() => { const b = body.current; if (b && t.rounds.length > 1) b.scrollTop = b.querySelector<HTMLElement>('.latest')!.offsetTop - 8 }, [t.rounds.length])
+  const accept = () => act.accept(t, editing ? r!.edits.map((e, i) => ({ old: e.old, new: draft[i] ?? e.new })) : r!.edits)
+
+  return <>
+    <div className="subbar">
+      <button className="btn small" onClick={act.back} title="Back to all comments (Esc)"><ArrowLeft />All comments{p.news > 0 && <span className="badge">{p.news} new</span>}</button>
+      <span className="gap" />
+      {at >= 0 && list.length > 1 && <><span className="dim num2">{at + 1} of {list.length}</span>
+        <button className="btn icon" aria-label="Previous comment" title="Previous comment (K)" disabled={at < 1} onClick={() => act.move(-1)}><ArrowUp /></button>
+        <button className="btn icon" aria-label="Next comment" title="Next comment (J)" disabled={at === list.length - 1} onClick={() => act.move(1)}><ArrowDown /></button></>}
+    </div>
+    <div className="talk" ref={body} id="opened" tabIndex={-1}>
+      <button className="quote" onClick={() => act.show(t)} title="Show it in the text"><Tex tex={t.about} ctx={ctx} /></button>
+      {t.rounds.slice(0, -1).map(x => <Past key={x.id} x={x} ctx={ctx} />)}
+      <div className="turn latest">
+        <Say x={round} />
+        {r && <div className="answer">
+          <Who replies={replies} r={r} onPick={a => { p.setEditing(false); setCompare(false); act.select(t, a.id) }}>
+            {undecided && options.length > 1 && <button className="btn small" aria-pressed={compare} onClick={() => { p.setEditing(false); setCompare(!compare) }}>Compare</button>}
+            {undecided && !busy && names && <button className="btn icon" onClick={() => act.again(t)} aria-label={`Ask ${names} too`} title={`Ask ${names} too`}><RotateCw /></button>}
+          </Who>
+          {compare && undecided ? options.map(a => <div className="sugg" key={a.id}>
+            <div className="who"><Glyph provider={provider(a)} />{a.label}</div>{a.edits.map((e, i) => <Diff key={i} e={e} ctx={ctx} />)}
+            <div className="acts"><button className="btn main small" onClick={() => { act.select(t, a.id); act.accept(t, a.edits) }}><Check />Accept this one</button></div>
+          </div>) : <>
+            <Said r={r} ctx={ctx} />
+            {r.state === 'done' && r.edits.length > 0 && <div className="sugg">
+              {editing ? r.edits.map((e, i) => <textarea key={i} className="edit" aria-label="Edit the suggestion" autoFocus={i === 0} value={draft[i] ?? e.new} onChange={x => setDraft(d => { const n = [...(d.length ? d : r.edits.map(y => y.new))]; n[i] = x.target.value; return n })} onKeyDown={x => { if (x.key === 'Enter' && (x.metaKey || x.ctrlKey)) { x.preventDefault(); accept() } if (x.key === 'Escape') { x.stopPropagation(); p.setEditing(false) } }} />)
+                : (t.status === 'accepted' && t.applied.length ? t.applied : r.edits).map((e, i) => <Diff key={i} e={e} ctx={ctx} />)}
+            </div>}
+            {undecided && r.state === 'done' && r.edits.length > 0 && !usable && <p className="dim">The text has changed since this suggestion, so it no longer fits. Ask again for a new one.</p>}
+          </>}
+        </div>}
+        {!replies.length && t.status === 'open' && names && <button className="btn line" onClick={() => act.again(t)}>Ask {names}</button>}
+        {round.by && !replies.length && t.from === t.to && <p className="dim">This passage has changed since {round.by} read it.</p>}
       </div>
-      {menu && <div className="menu pick">
-        <p>Pick up to three to compare</p>
-        <div className="models-list">{p.models.map(m => { const on = p.picks.some(k => k.model === m.id); return <button key={m.id} aria-pressed={on} onClick={() => toggle(m.id)}><span className="tick">{on && <svg viewBox="0 0 16 16"><path d="m3 8.5 3.2 3L13 4.7" /></svg>}</span><Glyph provider={m.provider} />{m.label}<small>{m.plan}</small></button> })}</div>
-        {!p.models.length && <p>No signed-in model found. Install and sign in to codex, claude or agy, then restart Galley.</p>}
-        <div className="effort"><span>Thinking</span><div className="seg">{['low', 'medium', 'high'].map(e => <button key={e} aria-pressed={(p.picks[0]?.effort ?? 'medium') === e} onClick={() => p.setPicks(p.picks.map(k => ({ ...k, effort: e })))}>{e[0].toUpperCase() + e.slice(1)}</button>)}</div></div>
+    </div>
+    <div className="foot2">
+      <div className="acts">
+        {undecided && usable && !compare && <button className="btn main" onClick={accept}><Check />Accept <kbd>{editing ? `${CTRL} ↵` : 'A'}</kbd></button>}
+        {undecided && usable && !compare && <button className="btn line" onClick={() => p.setEditing(!editing)}>{editing ? 'Cancel edit' : <>Edit <kbd>E</kbd></>}</button>}
+        {undecided && !busy && !editing && <button className="btn line" onClick={() => act.status(t, 'rejected')}>{options.length ? 'Reject' : 'Resolve'} <kbd>R</kbd></button>}
+        {t.status === 'open' && !busy && !editing && <button className="btn" onClick={() => act.status(t, 'later')}>Later <kbd>L</kbd></button>}
+        {t.status === 'later' && !editing && <button className="btn" onClick={() => act.status(t, 'open')}>Move to open</button>}
+        {held && <button className="btn line" onClick={() => act.stop(t)}><Square className="solid" />Do not send</button>}
+        {(t.status === 'accepted' || t.status === 'rejected') && <button className="btn line" onClick={() => act.reopen(t)}>{t.status === 'accepted' ? 'Undo and reopen' : 'Reopen'}</button>}
+        {t.status === 'draft' && <><button className="btn main" disabled={!names} onClick={() => act.again(t)}>Send</button><ModelPicker models={p.models} picks={p.picks} setPicks={p.setPicks} /></>}
+        {(t.status === 'draft' || t.status === 'rejected') && <button className="btn" onClick={() => act.remove(t)}><Trash2 />Delete</button>}
+      </div>
+      {t.status !== 'draft' && <Composer text={p.drafts[t.id] ?? ''} setText={s => p.write(t.id, s)} label="Reply" placeholder="Reply in this thread" models={p.models} picks={p.picks} setPicks={p.setPicks} busy={busy && !held} stop={() => act.stop(t)} send={() => act.reply(t, p.drafts[t.id] ?? '')} />}
+    </div>
+  </>
+}
+
+// ---------- chats about the whole paper ----------
+const STARTERS = ['What would a critical reviewer attack first?', 'Does every claim in the abstract have support in the results?', 'Which passages could be cut or shortened?']
+
+function Chat(p: PanelProps) {
+  const t = p.chats.find(x => x.id === p.chat), key = t?.id ?? 'chat', [sure, setSure] = useState(false), body = useRef<HTMLDivElement>(null)
+  const last = t && lastRound(t).replies.map(a => a.state + a.text.length).join()
+  useLayoutEffect(() => { const b = body.current; if (b) b.scrollTop = b.scrollHeight }, [t?.id, t?.rounds.length])
+  // An answer scrolls into view only if the reader was already at the end, and never past its first line.
+  useLayoutEffect(() => {
+    const b = body.current, turn = b?.querySelector<HTMLElement>('.turn:last-child')
+    if (b && turn && b.scrollHeight - b.scrollTop - b.clientHeight < 1200) b.scrollTop = Math.min(b.scrollHeight, turn.offsetTop - 8)
+  }, [last])
+  useEffect(() => setSure(false), [t?.id])
+  const title = (x: Thread) => x.rounds[0].ask
+  return <>
+    <div className="subbar">
+      {p.chats.length > 0 ? <Menu className="small title" width={320} label="Your chats" button={<><span>{t ? title(t) : 'New chat'}</span><ChevronDown /></>}>
+        {close => <div className="scroll">{p.chats.map(x => <button key={x.id} aria-pressed={x === t} onClick={() => { p.act.chat(x.id); close() }}><span className="one">{title(x)}</span>{isBusy(x) ? <LoaderCircle className="spin" /> : p.fresh.has(x.id) ? <span className="dot" /> : null}</button>)}</div>}
+      </Menu> : <span className="dim pad">About the whole paper</span>}
+      <span className="gap" />
+      {t && (sure ? <><button className="btn small bad" onClick={() => p.act.remove(t)}>Delete chat</button><button className="btn icon" aria-label="Keep it" onClick={() => setSure(false)}><X /></button></> : <button className="btn icon" aria-label="Delete this chat" title="Delete this chat" onClick={() => setSure(true)}><Trash2 /></button>)}
+      {t && <button className="btn small line" onClick={() => p.act.chat('')}><Plus />New chat</button>}
+    </div>
+    <div className="talk" ref={body}>
+      {t ? t.rounds.map(x => <ChatTurn key={x.id} t={t} x={x} p={p} />) : <div className="empty start"><b>Ask about the whole paper</b>The model reads all of it. Changes it suggests can be accepted here or opened as comments.
+        <div className="starters">{STARTERS.map(s => <button key={s} className="btn line" onClick={() => { p.write('chat', s); document.querySelector<HTMLElement>('.panel textarea')?.focus() }}>{s}</button>)}</div></div>}
+    </div>
+    <div className="foot2"><Composer key={key} focus text={p.drafts[key] ?? ''} setText={s => p.write(key, s)} label="Message" placeholder={t ? 'Reply' : 'Ask about the paper'} models={p.models} picks={p.picks} setPicks={p.setPicks} busy={!!t && lastRound(t).replies.some(a => a.state === 'running')} stop={() => t && p.act.stop(t)} send={() => p.act.reply(t, p.drafts[key] ?? '')} /></div>
+  </>
+}
+
+function ChatTurn({ t, x, p }: { t: Thread; x: Round; p: PanelProps }) {
+  const [id, setId] = useState(''), [taking, setTaking] = useState(false), r = x.replies.find(a => a.id === id) ?? x.replies.find(a => a.state === 'done') ?? x.replies[0]
+  const made = (i: number) => p.comments.find(c => c.id === r?.made?.[i]), left = r?.edits.filter((_, i) => !made(i)).length ?? 0
+  const take = async (i: number | undefined, accept: boolean) => { setTaking(true); await p.act.take(t, r!.id, i, accept); setTaking(false) }
+  return (
+    <div className="turn">
+      <Say x={x} />
+      {!x.replies.length && x === lastRound(t) && <button className="btn line" onClick={() => p.act.again(t)}>Send</button>}
+      {r && <div className="answer">
+        <Who replies={x.replies} r={r} onPick={a => setId(a.id)} /><Said r={r} ctx={p.ctx} />
+        {r.state === 'done' && r.edits.map((e, i) => { const c = made(i); return <div className="sugg" key={i}>
+          <Diff e={e} ctx={p.ctx} />
+          <div className="acts">{c ? <button className="btn small" onClick={() => p.act.open(c.id)}>{c.status === 'accepted' ? <><CircleCheck className="good" />Accepted</> : c.status === 'rejected' ? <><CircleSlash />Rejected</> : <><MessageSquare />Open as a comment</>}</button>
+            : <><button className="btn main small" disabled={taking} onClick={() => void take(i, true)}><Check />Accept</button><button className="btn line small" disabled={taking} onClick={() => void take(i, false)}>Show in text</button></>}</div>
+        </div> })}
+        {r.state === 'done' && left > 1 && <button className="btn line small" disabled={taking} onClick={() => void take(undefined, false)}>Open all {left} as comments</button>}
       </div>}
     </div>
   )

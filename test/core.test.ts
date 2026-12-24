@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { strToU8, zipSync } from 'fflate'
+import { bringIn, faithful } from '../server/convert.ts'
 import { openProject, outline, readSource, writeSource } from '../server/project.ts'
 import { flatten, readComments } from '../server/review.ts'
-import { place, placeAll, wordDiff } from '../shared/edits.ts'
+import { place, placeAll, changesOf, wordDiff } from '../shared/edits.ts'
 import { guard, readMacros, render, scan, startOf } from '../shared/latex.ts'
 
 const ctx = {
@@ -33,6 +34,14 @@ test('word diff rebuilds both sides and keeps commands whole', () => {
   assert.equal(parts.filter(p => p.kind !== 'ins').map(p => p.text).join(' '), a)
   assert.equal(parts.filter(p => p.kind !== 'del').map(p => p.text).join(' '), b)
   assert.ok(parts.some(p => p.kind === 'del' && p.text === '\\citep{a, b}'))
+})
+
+test('accepting an edit touches only the words that change', () => {
+  const p = { old: 'We wrap models in\nspecialized harnesses here.', new: 'We embed base models in\nspecialized harnesses.', from: 10, to: 10 + 46 }
+  const all = changesOf(p); let text = ' '.repeat(10) + p.old
+  for (const c of [...all].reverse()) text = text.slice(0, c.from) + c.insert + text.slice(c.to)
+  assert.equal(text, ' '.repeat(10) + p.new)
+  const kept = 10 + p.old.indexOf('models in'); assert.ok(all.every(c => c.to <= kept || c.from >= kept + 9))
 })
 
 test('snippets render like the page', () => {
@@ -90,4 +99,19 @@ test('comments from a review copy land on their words, without showing private L
   assert.equal(r.threads[0].quote, 'here. % secret note\nSecond')
   assert.deepEqual([r.lost, r.threads[0].rounds[0].by, r.threads[0].rounds[0].replies.length], [1, 'Ana', 0])
   assert.equal(readComments(p, { galley: 'comments', by: 'Ana', comments: [note('aaaaaaaa', quote)] }, new Map([['aaaaaaaa', r.threads[0]]])).old, 1)
+})
+
+test('a handed-in file becomes a paper, and the same file again gives the same paper', async () => {
+  process.env.GALLEY_DIR = mkdtempSync(join(tmpdir(), 'galley-'))
+  const md = Buffer.from('# Results\n\nWe reach 95% with $x^2$.\n'), a = await bringIn('notes.md', md), b = await bringIn('notes.md', md)
+  assert.match(readFileSync(a.path, 'utf8'), /\\section\{Results\}[\s\S]*95\\%/)
+  assert.deepEqual([b.path, b.again], [a.path, true])
+  await assert.rejects(bringIn('photo.xyz', Buffer.from([0, 1, 2])), /cannot read/)
+})
+
+test('a page a model rewrote is kept only if the words are still there', () => {
+  const page = 'We tested the method on 100 molecules and it reached 95 percent accuracy on the held out set of targets.'
+  assert.ok(faithful(page, page.replace('95 percent', '$95$ percent'), page).ok)
+  assert.ok(!faithful(page, 'The method works very well and beats every other approach by a wide margin in our study.', page).ok)
+  assert.ok(!faithful(page, page + ' \\begin{table}', page).ok)
 })
